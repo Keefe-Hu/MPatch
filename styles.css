@@ -8,7 +8,10 @@ button { cursor:pointer; border:0; transition:.18s ease; }
 .brand { display:flex; align-items:center; gap:8px; font-weight:750; font-size:20px; letter-spacing:-.5px; }
 .brand small { margin-left:2px; color:var(--muted); font-size:12px; font-weight:500; letter-spacing:0; }
 .brand-dot { width:14px; height:14px; background:var(--acid); border:2px solid var(--dark); border-radius:50%; box-shadow:3px 3px 0 var(--dark); }
-.file-info { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); font-size:13px; }
+button.file-info { flex:1; min-width:0; display:block; padding:0; border:0; background:transparent; text-align:left; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-family:inherit; color:var(--muted); font-size:13px; }
+button.file-info:not(:disabled) { color:#4f534a; text-decoration:underline; text-decoration-color:#c9ccc2; text-underline-offset:3px; }
+button.file-info:not(:disabled):hover { color:var(--ink); text-decoration-color:var(--lime); }
+button.file-info:disabled { opacity:1; cursor:default; }
 .top-actions { display:flex; gap:9px; }
 button.primary, .generate { border-radius:9px; padding:10px 14px; background:var(--dark); color:white; font-weight:650; box-shadow:inset 0 -1px 0 rgba(0,0,0,.35); }
 button.primary:hover, .generate:hover { transform:translateY(-1px); background:#3a3e31; }
@@ -87,3 +90,7 @@ dialog::backdrop { background:rgba(25,27,22,.3); backdrop-filter:blur(2px); }
 .dialog-actions { display:flex; align-items:center; gap:10px; margin-top:14px; }
 .dialog-actions > span { flex:1; color:#85887f; font-size:11px; }
 @media (max-width:1250px) { .workspace { grid-template-columns:70px minmax(460px,1fr) 320px; } .requirement-panel { padding:18px 15px; } .toolbar { padding:14px 7px; } }
+/* 拖拽遮罩：显示时接管指针，让落在原生 webview 上的拖拽也能被宿主 document 捕获 */
+.drop-overlay { position:fixed; inset:0; z-index:200; display:grid; place-items:center; background:rgba(25,27,22,.55); -webkit-backdrop-filter:blur(3px); backdrop-filter:blur(3px); }
+.drop-card { padding:26px 34px; border:2px dashed var(--lime); border-radius:16px; background:rgba(255,254,250,.97); color:var(--ink); font-size:15px; box-shadow:0 20px 60px rgba(0,0,0,.28); }
+.drop-card b { color:#3b3e37; }

@@ -1,4 +1,4 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, webUtils } = require('electron');
 
 let mode = 'select';
 let selected = null;
@@ -66,48 +66,8 @@ function scrollContextsFor(element) {
   }));
 }
 
-function scrollByAt(point, deltaX, deltaY) {
-  const target = document.elementFromPoint(point?.x || 0, point?.y || 0) || document.body;
-  const containers = scrollContainersFor(target);
-  const moved = [];
-  const emitScroll = (container) => {
-    const payload = { selector: selectorFor(container) || 'html', top: container.scrollTop || 0, left: container.scrollLeft || 0 };
-    ipcRenderer.sendToHost('prototype-scroll', payload);
-    return payload;
-  };
-  const apply = (container, axis, amount) => {
-    if (!amount) return amount;
-    const property = axis === 'x' ? 'scrollLeft' : 'scrollTop';
-    const maximum = axis === 'x' ? container.scrollWidth - container.clientWidth : container.scrollHeight - container.clientHeight;
-    const before = container[property];
-    container[property] = Math.max(0, Math.min(maximum, before + amount));
-    const changed = container[property] - before;
-    if (changed) moved.push(emitScroll(container));
-    return amount - changed;
-  };
-  let remainingX = deltaX || 0;
-  let remainingY = deltaY || 0;
-  // 鼠标滚轮通常只有 deltaY。若光标位于仅横向滚动的轨道，把该位移转换为横向移动。
-  const nearest = containers[0];
-  if (!remainingX && remainingY && nearest && nearest.scrollWidth > nearest.clientWidth + 1 && nearest.scrollHeight <= nearest.clientHeight + 1) {
-    remainingX = remainingY;
-    remainingY = 0;
-  }
-  containers.forEach(container => {
-    remainingX = apply(container, 'x', remainingX);
-    remainingY = apply(container, 'y', remainingY);
-  });
-  // 少数原型把横向轨道置于 DOM 链的兄弟节点。回退到光标位置可见的横向容器。
-  if (remainingX) {
-    const fallback = [...document.querySelectorAll('*')].find(element => {
-      if (!isScrollable(element) || element.scrollWidth <= element.clientWidth + 1) return false;
-      const rect = element.getBoundingClientRect();
-      return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-    });
-    if (fallback && !containers.includes(fallback)) remainingX = apply(fallback, 'x', remainingX);
-  }
-  return { moved, remainingX, remainingY, containers: containers.map(container => selectorFor(container) || 'html') };
-}
+// 滚轮交给浏览器原生滚动链（含嵌套横向轨道与惯性）。宿主不再转发滚轮，
+// 原先的 scrollByAt 会遍历全页 DOM 且没有调用方，已移除。
 
 function pageLocationFor(element) {
   const area = element.closest('[aria-label], [data-component], section, article, main, header, nav, aside, [role]');
@@ -149,7 +109,8 @@ function sendElement(element, point, allowPageRoot = false) {
     selector: selectorFor(element),
     tag: element.tagName.toLowerCase(),
     text: (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180),
-    snippet: element.outerHTML.replace(/\s+/g, ' ').slice(0, 420),
+    // 选中 body 之类的大容器时，不要对整页 HTML 跑正则；只标准化前 20KB。
+    snippet: element.outerHTML.slice(0, 20000).replace(/\s+/g, ' ').slice(0, 420),
     parentSelector: selectorFor(parent),
     pageLocation: pageLocationFor(element),
     stateContext: {
@@ -179,12 +140,24 @@ ipcRenderer.on('mpatch:select-at', (_event, point) => {
     ipcRenderer.sendToHost('inspector-error', { message: error.message, stack: error.stack });
   }
 });
-ipcRenderer.on('mpatch:scroll-by', (_event, payload) => {
-  try {
-    const result = scrollByAt(payload?.point, payload?.deltaX, payload?.deltaY);
-    ipcRenderer.sendToHost('wheel-forwarded', { deltaX: payload?.deltaX || 0, deltaY: payload?.deltaY || 0, shiftKey: Boolean(payload?.shiftKey), ...result });
+// 宿主只在存在笔迹时开启滚动上报；上报按帧合并并去重，避免惯性滚动逐帧刷 IPC。
+let scrollTracking = false;
+const pendingScrolls = new Map();
+let scrollFrame = 0;
+
+function flushScrolls() {
+  scrollFrame = 0;
+  if (!scrollTracking) { pendingScrolls.clear(); return; }
+  for (const payload of pendingScrolls.values()) ipcRenderer.sendToHost('prototype-scroll', payload);
+  pendingScrolls.clear();
+}
+
+ipcRenderer.on('mpatch:scroll-tracking', (_event, active) => {
+  scrollTracking = Boolean(active);
+  if (!scrollTracking) {
+    pendingScrolls.clear();
+    if (scrollFrame) { cancelAnimationFrame(scrollFrame); scrollFrame = 0; }
   }
-  catch (error) { ipcRenderer.sendToHost('inspector-error', { message: error.message, stack: error.stack }); }
 });
 
 function annotationPoint(event) {
@@ -192,11 +165,22 @@ function annotationPoint(event) {
 }
 
 // 画笔事件在原型 webview 内采集；不要监听或阻止 wheel，让 macOS 触摸板始终走浏览器
-// 原生滚动链（含嵌套横向轨道、惯性和双轴滚动）。
+// 原生滚动链（含嵌套横向轨道、惯性和双轴滚动）。pointermove 按帧合并，避免高刷屏逐事件刷 IPC。
+let pendingMove = null;
+let moveFrame = 0;
+function flushMove() {
+  moveFrame = 0;
+  if (!pendingMove) return;
+  const input = pendingMove;
+  pendingMove = null;
+  ipcRenderer.sendToHost('annotation-input', { phase: 'move', kind: input.kind, point: input.point });
+}
+
 document.addEventListener('pointerdown', (event) => {
   if (!['circle', 'brush', 'insert'].includes(mode) || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
+  pendingMove = null;
   const point = annotationPoint(event);
   if (mode === 'insert') {
     ipcRenderer.sendToHost('annotation-input', { phase: 'insert', kind: 'insert', point });
@@ -211,7 +195,8 @@ document.addEventListener('pointermove', (event) => {
   if (!activeAnnotationPointer || event.pointerId !== activeAnnotationPointer.id) return;
   event.preventDefault();
   event.stopPropagation();
-  ipcRenderer.sendToHost('annotation-input', { phase: 'move', kind: activeAnnotationPointer.kind, point: annotationPoint(event) });
+  pendingMove = { kind: activeAnnotationPointer.kind, point: annotationPoint(event) };
+  if (!moveFrame) moveFrame = requestAnimationFrame(flushMove);
 }, true);
 
 ['pointerup', 'pointercancel'].forEach((eventName) => {
@@ -219,6 +204,7 @@ document.addEventListener('pointermove', (event) => {
     if (!activeAnnotationPointer || event.pointerId !== activeAnnotationPointer.id) return;
     event.preventDefault();
     event.stopPropagation();
+    if (moveFrame) { cancelAnimationFrame(moveFrame); flushMove(); }
     const kind = activeAnnotationPointer.kind;
     activeAnnotationPointer = null;
     ipcRenderer.sendToHost('annotation-input', { phase: eventName === 'pointerup' ? 'end' : 'cancel', kind, point: annotationPoint(event) });
@@ -250,13 +236,40 @@ document.addEventListener('click', (event) => {
   }, 0);
 }, false);
 
-// 捕获所有滚动容器（不只 window）。宿主根据同一容器的滚动差值移动对应标注。
+// 捕获所有滚动容器（不只 window）。无笔迹时零开销；有笔迹时按帧合并上报。
 document.addEventListener('scroll', (event) => {
+  if (!scrollTracking) return;
   const container = event.target === document ? (document.scrollingElement || document.documentElement) : event.target;
   if (!(container instanceof Element)) return;
-  ipcRenderer.sendToHost('prototype-scroll', {
-    selector: selectorFor(container) || 'html',
-    top: container.scrollTop || 0,
-    left: container.scrollLeft || 0
-  });
+  const selector = selectorFor(container) || 'html';
+  const payload = { selector, top: container.scrollTop || 0, left: container.scrollLeft || 0 };
+  const previous = pendingScrolls.get(selector);
+  if (previous && previous.top === payload.top && previous.left === payload.left) return;
+  pendingScrolls.set(selector, payload);
+  if (!scrollFrame) scrollFrame = requestAnimationFrame(flushScrolls);
+}, true);
+
+// 原生 webview 会吞掉落在预览区的拖拽事件，转发给宿主统一处理（避免原型页被拖入文件导航）。
+function guestFilePath(file) {
+  try { if (webUtils?.getPathForFile) return webUtils.getPathForFile(file); }
+  catch {}
+  return file.path || '';
+}
+function isGuestFileDrag(event) {
+  return Array.from(event.dataTransfer?.types || []).includes('Files');
+}
+document.addEventListener('dragenter', (event) => {
+  if (!isGuestFileDrag(event)) return;
+  event.preventDefault();
+  ipcRenderer.sendToHost('external-drag-start');
+}, true);
+document.addEventListener('dragover', (event) => {
+  if (!isGuestFileDrag(event)) return;
+  event.preventDefault();
+}, true);
+document.addEventListener('drop', (event) => {
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (!files.length) return;
+  event.preventDefault();
+  ipcRenderer.sendToHost('external-drop', { paths: files.map(guestFilePath).filter(Boolean) });
 }, true);

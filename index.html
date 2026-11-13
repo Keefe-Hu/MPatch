@@ -10,7 +10,7 @@
     <main class="app-shell">
       <header class="topbar">
         <div class="brand"><span class="brand-dot"></span><span>MPatch</span><small>原型圈改工具</small></div>
-        <div class="file-info" id="fileInfo">尚未打开原型</div>
+        <button class="file-info" id="fileInfo" type="button" disabled title="打开 HTML 原型后可在此定位文件">尚未打开原型</button>
         <div class="top-actions">
           <button class="ghost" id="loadSession">打开会话</button>
           <button class="ghost" id="saveSession">保存会话</button>
@@ -75,6 +75,10 @@
         </aside>
       </section>
     </main>
+
+    <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
+      <div class="drop-card">把 <b>HTML 原型</b> 或 <b>.mpatch.json 会话</b> 拖到这里打开</div>
+    </div>
 
     <dialog id="promptDialog">
       <div class="dialog-top"><div><span class="eyebrow">可复制的任务指令</span><h2>精简 Prompt</h2></div><button class="close-dialog" id="closeDialog">×</button></div>

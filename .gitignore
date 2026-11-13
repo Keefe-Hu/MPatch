@@ -7,3 +7,6 @@ node_modules/
 
 # Intermediate icon assets; SVG, PNG and ICNS are the distributable sources.
 assets/MPatch.iconset/
+
+# Local workspace notes (machine-specific paths, diagnostics); not part of the app.
+.workbuddy/

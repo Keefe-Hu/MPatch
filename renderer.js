@@ -10,7 +10,8 @@ const state = {
   webviewReady: false,
   lastPreviewSize: '',
   prototypeState: null,
-  interactionTrail: []
+  interactionTrail: [],
+  pendingProjectRestore: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -29,8 +30,32 @@ const modeCopy = {
   insert: '点击你希望插入内容附近的位置，再描述要新增什么。'
 };
 
+// 日志先在内存攒批，1 秒一次 IPC；主进程再批量落盘。避免滚动时逐帧跨进程写文件。
+const diagnosticBuffer = [];
+let diagnosticTimer = null;
 function logDiagnostic(message) {
-  window.lemon.logDiagnostic?.(message).catch(() => {});
+  diagnosticBuffer.push(message);
+  if (diagnosticBuffer.length > 400) {
+    const dropped = diagnosticBuffer.length - 399;
+    diagnosticBuffer.splice(0, dropped);
+    diagnosticBuffer.unshift(`...dropped ${dropped} lines`);
+  }
+  if (diagnosticTimer) return;
+  diagnosticTimer = setTimeout(() => {
+    diagnosticTimer = null;
+    window.lemon.logDiagnostics?.(diagnosticBuffer.splice(0)).catch(() => {});
+  }, 1000);
+}
+async function flushDiagnostics() {
+  if (diagnosticTimer) { clearTimeout(diagnosticTimer); diagnosticTimer = null; }
+  const batch = diagnosticBuffer.splice(0);
+  if (batch.length) await window.lemon.logDiagnostics?.(batch).catch(() => {});
+}
+
+let resizeFrame = 0;
+function schedulePreviewResize() {
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; resizePreview(); });
 }
 
 function resizePreview() {
@@ -39,45 +64,113 @@ function resizePreview() {
   const width = Math.max(1, Math.round(bounds.width));
   const height = Math.max(1, Math.round(bounds.height));
   const signature = `${width}x${height}`;
+  // 尺寸没变就绝不触碰 webview：每次写 width/height 都会触发原生控件重新布局。
+  if (state.lastPreviewSize === signature) return;
+  state.lastPreviewSize = signature;
   // Electron webview 是原生控件，除 CSS 外还必须写入像素级 width/height 属性，
   // 否则会回退到默认 300px 高度。
   view.style.width = `${width}px`;
   view.style.height = `${height}px`;
   view.setAttribute('width', String(width));
   view.setAttribute('height', String(height));
-  if (state.lastPreviewSize !== signature) {
-    state.lastPreviewSize = signature;
-    logDiagnostic(`preview-resize stage=${signature} webview-css=${view.style.width}×${view.style.height} attrs=${view.getAttribute('width')}×${view.getAttribute('height')}`);
-  }
+  logDiagnostic(`preview-resize stage=${signature}`);
 }
 
 function hasProject() { return Boolean(state.project); }
 function escapeHtml(value) { return String(value || '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c])); }
 function short(value, length = 85) { const text = String(value || '').replace(/\s+/g, ' ').trim(); return text.length > length ? `${text.slice(0, length - 1)}…` : text; }
 
-async function openProject() {
-  const project = await window.lemon.openHtml();
-  if (!project) return;
-  state.project = project;
+function hasUnsavedWork() {
+  return state.changes.length > 0 || state.annotations.length > 0;
+}
+
+// 「打开 HTML 原型」与「打开会话」都会覆盖同一份工作区状态，切换前统一确认。
+async function confirmDiscard(action) {
+  if (!hasUnsavedWork()) return true;
+  return window.confirm(`当前有 ${state.changes.length} 条修改需求、${state.annotations.length} 处笔迹尚未保存。${action}会清空它们，是否继续？`);
+}
+
+function renderFileInfo() {
+  const button = $('fileInfo');
+  if (state.project?.filePath) {
+    button.textContent = state.project.filePath;
+    button.disabled = false;
+    button.title = '点击在 Finder 中显示该原型文件';
+  } else {
+    button.textContent = '尚未打开原型';
+    button.disabled = true;
+    button.title = '打开 HTML 原型后可在此定位文件';
+  }
+}
+
+// 单一状态重置入口：两个「打开」路径都必须经过它，避免滚动/交互/选中状态串场。
+function resetWorkspace() {
   state.target = null;
   state.changes = [];
   state.annotations = [];
   state.scrollPositions.clear();
   state.prototypeState = null;
   state.interactionTrail = [];
-  clearSelectedAnnotation();
   state.webviewReady = false;
-  $('fileInfo').textContent = project.filePath;
+  state.lastPreviewSize = '';
+  clearSelectedAnnotation();
+  resetTarget();
+  renderAnnotations();
+  renderChanges();
+}
+
+// 单一原型加载入口：对话框、会话恢复、拖拽三条路径共用。
+async function applyProject(project) {
+  state.project = project;
+  state.webviewReady = false;
+  state.lastPreviewSize = '';
+  renderFileInfo();
   $('refreshPrototype').disabled = false;
   $('emptyState').classList.add('hidden');
   stage.classList.remove('hidden');
   requestAnimationFrame(resizePreview);
-  renderAnnotations();
-  resetTarget();
-  renderChanges();
   const preloadUrl = await window.lemon.getWebviewPreload();
   view.setAttribute('preload', preloadUrl);
-  view.src = project.fileUrl;
+  const nextUrl = project.fileUrl;
+  // 同一地址不会触发 dom-ready；显式重载以保证标注层与滚动状态重新同步。
+  if (view.getAttribute('src') === nextUrl) {
+    try { view.reloadIgnoringCache(); } catch { view.src = nextUrl; }
+  } else {
+    view.src = nextUrl;
+  }
+}
+
+function showEmptyState() {
+  stage.classList.add('hidden');
+  $('emptyState').classList.remove('hidden');
+  $('refreshPrototype').disabled = true;
+}
+
+async function openHtmlProject(project, { preserveWork = false } = {}) {
+  if (!preserveWork) {
+    if (!await confirmDiscard('打开新原型')) return;
+    resetWorkspace();
+  }
+  await applyProject(project);
+  modeHelp.textContent = `已打开原型：${project.fileName}`;
+}
+
+async function openProject() {
+  const project = await window.lemon.openHtml();
+  if (!project) return;
+  // 会话里的原型路径失效时，重新选文件只补路径，保留已恢复的修改清单。
+  const preserveWork = state.pendingProjectRestore;
+  state.pendingProjectRestore = false;
+  await openHtmlProject(project, { preserveWork });
+}
+
+async function openFromPaths(paths) {
+  const raw = paths.find(Boolean);
+  if (!raw) { modeHelp.textContent = '无法读取拖入文件的路径。'; return; }
+  const resolved = await window.lemon.resolvePath(raw);
+  if (!resolved?.ok) { modeHelp.textContent = `无法打开文件：${resolved?.error || '未知错误'}`; return; }
+  if (resolved.kind === 'session') await loadSession(resolved.filePath);
+  else await openHtmlProject(resolved.project);
 }
 
 function resetTarget() {
@@ -165,14 +258,31 @@ function annotationTransform(annotation) {
   return x || y ? `translate(${x} ${y})` : '';
 }
 
+let annotationFrame = 0;
+function scheduleAnnotationUpdate() {
+  if (annotationFrame || !state.annotations.length) return;
+  annotationFrame = requestAnimationFrame(() => { annotationFrame = 0; updateAnnotationPositions(); });
+}
+
 function updateAnnotationPositions() {
+  const byId = new Map(state.annotations.map(annotation => [annotation.id, annotation]));
   layer.querySelectorAll('[data-annotation-id]').forEach(node => {
-    const annotation = state.annotations.find(item => item.id === node.dataset.annotationId);
+    const annotation = byId.get(node.dataset.annotationId);
     if (!annotation) return;
     const transform = annotationTransform(annotation);
-    if (transform) node.setAttribute('transform', transform);
-    else node.removeAttribute('transform');
+    if (transform) {
+      if (node.getAttribute('transform') !== transform) node.setAttribute('transform', transform);
+    } else if (node.hasAttribute('transform')) {
+      node.removeAttribute('transform');
+    }
   });
+}
+
+// 没有笔迹时，原型页完全不上报滚动，滚动期间零跨进程 IPC。
+function syncScrollTracking() {
+  if (!state.webviewReady) return;
+  try { view.send('mpatch:scroll-tracking', state.annotations.length > 0); }
+  catch (error) { logDiagnostic(`scroll-tracking-error ${error.message}`); }
 }
 
 function renderAnnotations() {
@@ -194,6 +304,7 @@ function renderAnnotations() {
     if (annotation.type === 'insert') createSvg('circle', { class: 'annotation-shape', 'data-annotation-id': annotation.id, cx: annotation.x, cy: annotation.y, r: 11, transform: annotationTransform(annotation) });
   });
   if (state.selectedAnnotationId) selectAnnotation(state.selectedAnnotationId);
+  syncScrollTracking();
 }
 
 function pickAt(point, annotation) {
@@ -216,6 +327,7 @@ function finishDrawing() {
     ? { id: crypto.randomUUID(), type: 'circle', x: Math.round(drawing.start.x), y: Math.round(drawing.start.y), width: Math.round(Math.abs(drawing.end.x - drawing.start.x)), height: Math.round(Math.abs(drawing.end.y - drawing.start.y)) }
     : { id: crypto.randomUUID(), type: 'brush', path: drawing.node.getAttribute('d') };
   state.annotations.push(annotation);
+  syncScrollTracking();
   drawing.node.dataset.annotationId = annotation.id;
   selectAnnotation(annotation.id);
   const center = drawing.kind === 'circle'
@@ -232,6 +344,7 @@ function startAnnotation(kind, point) {
     const annotation = { id: crypto.randomUUID(), type: 'insert', x: Math.round(point.x), y: Math.round(point.y) };
     createSvg('circle', { class: 'annotation-shape', 'data-annotation-id': annotation.id, cx: point.x, cy: point.y, r: 14 });
     state.annotations.push(annotation);
+    syncScrollTracking();
     pickAt(point, annotation);
     selectAnnotation(annotation.id);
     operation.value = 'insert';
@@ -300,10 +413,17 @@ function refreshPrototype() {
   }
 }
 
-new ResizeObserver(resizePreview).observe(stage);
-window.addEventListener('resize', resizePreview);
+new ResizeObserver(schedulePreviewResize).observe(stage);
 
 view.addEventListener('ipc-message', event => {
+  // 原生 webview 会吞掉落在预览区的拖拽事件，由 guest preload 转发。
+  if (event.channel === 'external-drag-start') { showDropOverlay(true); return; }
+  if (event.channel === 'external-drop') {
+    showDropOverlay(false);
+    const paths = event.args[0]?.paths || [];
+    if (paths.length) openFromPaths(paths);
+    return;
+  }
   if (event.channel === 'annotation-input') {
     const input = event.args[0];
     if (!input?.point) return;
@@ -327,17 +447,10 @@ view.addEventListener('ipc-message', event => {
     const position = event.args[0];
     if (!position?.selector) return;
     state.scrollPositions.set(position.selector, position);
-    updateAnnotationPositions();
-    const linked = state.annotations.filter(annotation => {
-      const contexts = annotation.scrollContexts?.length ? annotation.scrollContexts : annotation.scrollContext ? [annotation.scrollContext] : [];
-      return contexts.some(context => context.selector === position.selector);
-    }).length;
-    if (linked) logDiagnostic(`annotation-scroll selector=${position.selector} top=${position.top} left=${position.left} linked=${linked}`);
+    scheduleAnnotationUpdate();
     return;
   }
   if (event.channel === 'inspector-error') logDiagnostic(`inspector-error ${JSON.stringify(event.args[0])}`);
-  if (event.channel === 'wheel-forwarded') logDiagnostic(`wheel-forwarded ${JSON.stringify(event.args[0])}`);
-  if (event.channel === 'wheel-direct') logDiagnostic(`wheel-direct ${JSON.stringify(event.args[0])}`);
 });
 
 function addChange() {
@@ -471,6 +584,7 @@ async function showDiagnostics() {
     })`);
   } catch (error) { data.prototypeError = error.message; }
   logDiagnostic(`diagnostic-snapshot ${JSON.stringify(data)}`);
+  await flushDiagnostics();
   $('diagnosticOutput').textContent = `${JSON.stringify(data, null, 2)}\n\n最近日志：\n${(await window.lemon.readDiagnostic()).slice(-3000)}`;
   $('diagnosticDialog').showModal();
 }
@@ -480,21 +594,29 @@ async function saveSession() {
   if (saved) modeHelp.textContent = `会话已保存：${saved.split('/').pop()}`;
 }
 
-async function loadSession() {
-  const session = await window.lemon.loadSession();
+async function loadSession(filePath) {
+  const session = await window.lemon.loadSession(filePath);
   if (!session) return;
-  state.changes = session.changes || [];
-  state.annotations = session.annotations || [];
+  if (session.error) { modeHelp.textContent = `打开会话失败：${session.error}`; return; }
+  if (!await confirmDiscard('打开会话')) return;
+  resetWorkspace();
+  state.changes = Array.isArray(session.changes) ? session.changes : [];
+  state.annotations = Array.isArray(session.annotations) ? session.annotations : [];
   renderChanges();
-  if (session.project?.fileUrl) {
-    state.project = session.project;
-    $('fileInfo').textContent = state.project.filePath;
-    $('refreshPrototype').disabled = false;
-    $('emptyState').classList.add('hidden'); stage.classList.remove('hidden');
-    const preloadUrl = await window.lemon.getWebviewPreload();
-    view.setAttribute('preload', preloadUrl); view.src = state.project.fileUrl;
+  renderAnnotations();
+  if (session.project?.fileUrl && !session.projectMissing) {
+    await applyProject(session.project);
+    modeHelp.textContent = `已恢复会话：${state.changes.length} 条需求、${state.annotations.length} 处笔迹。`;
+  } else {
+    state.project = null;
+    state.pendingProjectRestore = true;
+    renderFileInfo();
+    showEmptyState();
+    const reason = session.projectMissing
+      ? `原型文件不存在：${session.project.filePath}`
+      : '会话里没有记录原型文件';
+    modeHelp.textContent = `会话已恢复（${state.changes.length} 条需求），但${reason}。请重新打开 HTML 原型，清单会保留。`;
   }
-  modeHelp.textContent = '已恢复标注会话。';
 }
 
 document.querySelectorAll('.tool').forEach(button => button.addEventListener('click', () => setMode(button.dataset.tool)));
@@ -516,7 +638,7 @@ $('deleteSelectedAnnotation').addEventListener('click', () => {
 });
 $('clearAnnotations').addEventListener('click', () => { state.annotations = []; clearSelectedAnnotation(); renderAnnotations(); modeHelp.textContent = '已清除当前页面上的全部笔迹。'; });
 $('saveSession').addEventListener('click', saveSession);
-$('loadSession').addEventListener('click', loadSession);
+$('loadSession').addEventListener('click', () => loadSession());
 $('closeDialog').addEventListener('click', () => $('promptDialog').close());
 $('showDiagnostics').addEventListener('click', showDiagnostics);
 $('closeDiagnostic').addEventListener('click', () => $('diagnosticDialog').close());
@@ -524,3 +646,45 @@ $('copyDiagnostic').addEventListener('click', event => copy($('diagnosticOutput'
 $('copyPrompt').addEventListener('click', event => copy(promptFor(false), event.currentTarget));
 $('copyEnhanced').addEventListener('click', event => copy(promptFor(true), event.currentTarget));
 document.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') addChange(); });
+
+// —— 文件管理器交互：拖拽打开 + 顶栏路径定位 ——
+function showDropOverlay(show) {
+  const overlay = $('dropOverlay');
+  overlay.classList.toggle('hidden', !show);
+  overlay.setAttribute('aria-hidden', show ? 'false' : 'true');
+}
+function isFileDrag(event) {
+  return Array.from(event.dataTransfer?.types || []).includes('Files');
+}
+document.addEventListener('dragenter', (event) => {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  showDropOverlay(true);
+}, true);
+document.addEventListener('dragover', (event) => {
+  if (!isFileDrag(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+}, true);
+document.addEventListener('dragleave', (event) => {
+  if (event.relatedTarget) return;
+  showDropOverlay(false);
+}, true);
+document.addEventListener('drop', async (event) => {
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (!files.length) return;
+  event.preventDefault();
+  showDropOverlay(false);
+  const paths = files.map(file => {
+    try { return window.lemon.pathForFile(file); } catch { return ''; }
+  }).filter(Boolean);
+  if (!paths.length) { modeHelp.textContent = '无法读取拖入文件的路径，请改用「打开 HTML 原型」。'; return; }
+  await openFromPaths(paths);
+}, true);
+document.addEventListener('dragend', () => showDropOverlay(false), true);
+$('fileInfo').addEventListener('click', async () => {
+  if (!state.project?.filePath) return;
+  const ok = await window.lemon.showInFolder(state.project.filePath);
+  if (!ok) modeHelp.textContent = '无法在 Finder 中定位该文件。';
+});
+renderFileInfo();
