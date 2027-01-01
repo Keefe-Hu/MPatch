@@ -15,3 +15,6 @@ assets/MPatch.iconset/
 *.mpatch.bak
 
 *.mpatch-backups/
+
+# Generated distributable bundles and disk images.
+/dist/

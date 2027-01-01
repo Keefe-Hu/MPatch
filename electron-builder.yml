@@ -1,0 +1,39 @@
+appId: com.keefeh.mpatch
+productName: MPatch
+asar: false
+directories:
+  output: dist
+files:
+  - package.json
+  - index.html
+  - styles.css
+  - main.js
+  - preload.js
+  - webview-preload.js
+  - renderer.js
+  - inspector.js
+  - marks.js
+  - preview-power.js
+  - session.js
+  - source.js
+  - tabs.js
+  - assets/mpatch-icon.png
+mac:
+  category: public.app-category.developer-tools
+  icon: assets/MPatch.icns
+  identity: '-'
+  hardenedRuntime: false
+  notarize: false
+  target:
+    - dmg
+  artifactName: 'MPatch-${version}-mac-${arch}.${ext}'
+dmg:
+  title: 'MPatch ${version}'
+  sign: false
+  contents:
+    - x: 150
+      y: 180
+    - x: 430
+      y: 180
+      type: link
+      path: /Applications

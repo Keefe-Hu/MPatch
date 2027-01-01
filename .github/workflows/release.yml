@@ -1,0 +1,89 @@
+name: Build macOS release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check release version
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:mac:${{ matrix.arch }}
+      - name: Verify disk image, signature and CPU architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          image="dist/MPatch-${version}-mac-${ARCH}.dmg"
+          test -s "$image"
+          hdiutil verify "$image"
+          bundle=$(find dist -type d -name 'MPatch.app' -print -quit)
+          test -n "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          test "$(lipo -archs "$bundle/Contents/MacOS/MPatch")" = "$ARCH"
+          test -f "$bundle/Contents/Resources/app/webview-preload.js"
+          test -d "$bundle/Contents/Resources/app/node_modules/parse5"
+          node scripts/smoke-packaged.cjs "$bundle"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MPatch-mac-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+  publish:
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MPatch-mac-*
+          merge-multiple: true
+          path: release
+      - name: Publish verified installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          cd release
+          arm="MPatch-${version}-mac-arm64.dmg"
+          intel="MPatch-${version}-mac-x64.dmg"
+          test -s "$arm" && test -s "$intel"
+          sha256sum "$arm" "$intel" > SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          ### 下载与安装
+          - Apple Silicon（M 系列）：下载 `mac-arm64.dmg`。
+          - Intel 芯片：下载 `mac-x64.dmg`。
+          - 打开 DMG，将 MPatch 拖入 Applications。无需安装 Node.js 或 Electron。
+          - 当前为未经过 Apple Developer ID 签名及 Apple 公证的构建，macOS 可能拦截首次启动。请仅从本项目官方 Releases 下载并校验 SHA256；如不信任来源，请勿运行。参考 [Apple 官方安全说明](https://support.apple.com/102445)。
+
+          包含多标签原型工作区、独立数据与撤销记录、后台节能，以及本地 HTML 圈改能力。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "$arm" "$intel" SHA256SUMS.txt --verify-tag --title "MPatch $GITHUB_REF_NAME" --notes-file notes.md --latest

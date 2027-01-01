@@ -1,8 +1,17 @@
 # MPatch · 原型圈改工具
 
-macOS 本地 HTML 原型编辑器。当前工作区版本 0.5.0 合并了 0.1.1 的修复、0.2 的圈改功能和 0.5 的可视化编辑。项目依赖 Electron 和 parse5。
+macOS 本地 HTML 原型编辑器。支持圈改、可视化编辑与多个原型标签页。项目依赖 Electron 和 parse5。
 
-## 启动
+## 下载安装（macOS）
+
+其他用户直接前往 [GitHub Releases](https://github.com/Keefe-Hu/MPatch/releases/latest) 下载相应版本的 DMG：
+
+- Apple Silicon（M 系列）：`MPatch-版本号-mac-arm64.dmg`
+- Intel 芯片：`MPatch-版本号-mac-x64.dmg`
+
+打开 DMG，将 MPatch 拖至「应用程序」，无需安装 Node.js、Electron 或下载源码。当前版本没有 Apple Developer ID 签名及公证，因此 macOS 可能在首次启动时提示无法验证开发者；请先确认下载来自本项目 Releases 并核对 `SHA256SUMS.txt`，如不信任来源，请勿运行。参考 [Apple 安全打开 App 说明](https://support.apple.com/102445)。
+
+## 从源码启动（开发者）
 
 ```bash
 npm install
@@ -63,3 +72,14 @@ npm run test:ui
 ```
 
 第二条需要 macOS 图形会话。测试使用临时目录和样例 HTML，覆盖同名原型的独立存储、标签切换与状态恢复、独立写入和撤销、源文件写入、界面选取、样式预览、图片替换、批量处理、标注、会话、媒体暂停和关闭保护。
+
+## 打包与发布（维护者）
+
+```bash
+npm ci
+npm test
+npm run dist:mac:arm64 # Apple Silicon
+npm run dist:mac:x64   # Intel
+```
+
+安装包在 `dist/` 目录，打包仅包含应用源码、图标、运行时和生产依赖，不含本地原型、开发记录或工作簿。推送与 `package.json` 版本一致的 `vX.Y.Z` Git 标签会自动在 GitHub Actions 构建两种架构、核验后发布 DMG 与 SHA256 校验文件。正式免提示分发需要 Apple Developer ID 签名与公证；当前构建使用 ad-hoc 签名，不包含 Apple 证书。
