@@ -1,3 +1,4 @@
+function createEditor(root, hub, id) {
 const state = {
   project: null,
   mode: 'idle',
@@ -23,7 +24,7 @@ const state = {
   saved: '',
   page: '',
 };
-const $ = (id) => document.getElementById(id);
+const $ = (id) => root.getElementById(id);
 const view = $('prototypeView');
 const stage = $('previewStage');
 const layer = $('annotationLayer');
@@ -75,7 +76,7 @@ function schedulePreviewResize() {
 }
 
 function resizePreview() {
-  if (stage.classList.contains('hidden')) return;
+  if (!stage.clientWidth || !stage.clientHeight || stage.classList.contains('hidden')) return;
   const bounds = { width: stage.clientWidth, height: stage.clientHeight };
   const width = Math.max(1, Math.round(bounds.width));
   const height = Math.max(1, Math.round(bounds.height));
@@ -156,6 +157,7 @@ function fingerprint() {
 function dirty() {
   const changed = fingerprint() !== state.saved;
   $('saveSession').textContent = changed ? '保存会话 •' : '保存会话';
+  hub.mark(id, changed || !!state.preview);
   return changed;
 }
 function restore(s) {
@@ -217,7 +219,7 @@ function setMode(mode) {
   if (state.preview && mode !== 'idle') return tell('请先应用或取消预览');
   if (mode === 'text' && !currentFile()) return tell('请直接打开当前 HTML 再改字');
   state.mode = mode;
-  document
+  root
     .querySelectorAll('.tool[data-tool]')
     .forEach((b) => b.classList.toggle('active', b.dataset.tool === mode));
   layer.classList.toggle('selecting', mode === 'select');
@@ -289,21 +291,21 @@ async function canLeave(action) {
   const d = $('confirmDialog');
   if (d.open) return false;
   $('confirmTitle').textContent = action + '前保存会话？';
-  $('confirmText').textContent = '会话包含需求、草稿、标注和组件组。已经写入 HTML 的内容将保留。';
+  $('confirmText').textContent = (state.project?.filePath || '当前标签') + '\n会话包含需求、草稿、标注和组件组。已经写入 HTML 的内容将保留。';
   d.returnValue = 'cancel';
   d.showModal();
   await new Promise((resolve) => d.addEventListener('close', resolve, { once: true }));
   return d.returnValue === 'save' ? saveSession() : d.returnValue === 'discard';
 }
-window.lemon.onClose(async () => window.lemon.close(await canLeave('退出')));
+
 async function openHtmlProject(project, session = null) {
   const reconnect = state.pendingProjectRestore && !session;
-  if (state.busy || (!reconnect && !(await canLeave('打开文件')))) return;
+  if (state.busy || (!reconnect && !(await canLeave('打开文件')))) return false;
   state.busy = true;
   try {
     const missing = session && (!project || session.projectMissing);
     const preload = await window.lemon.getWebviewPreload();
-    const source = missing ? null : await window.lemon.activate(project.filePath);
+    const source = missing ? null : await window.lemon.activate(id,project.filePath);
     if (!reconnect) restore(session || {});
     Object.assign(state, {
       project: missing ? null : project,
@@ -344,49 +346,26 @@ async function openHtmlProject(project, session = null) {
     if (missing) {
       if (view.getAttribute('src')) await view.loadURL('about:blank');
       tell('原型文件缺失。重新选择或拖入 HTML 可保留此会话。');
-      return;
+      return true;
     }
+    if (source.partition && !view.hasAttribute('partition'))view.setAttribute('partition',source.partition);
     view.setAttribute('preload', preload);
     requestAnimationFrame(resizePreview);
     if (view.getAttribute('src') === project.fileUrl && view.getURL() === project.fileUrl)
       view.reloadIgnoringCache();
     else view.src = project.fileUrl;
+    return true;
   } catch (e) {
     tell(errorText(e));
   } finally {
     state.busy = false;
   }
 }
-async function openProject() {
-  const project = await window.lemon.openHtml();
-  if (project) await openHtmlProject(project);
-}
-async function loadSession(path) {
-  const session = await window.lemon.loadSession(path);
-  if (!session) return;
-  if (session.error) return tell(session.error);
-  await openHtmlProject(session.project, session);
-}
-async function openFromPaths(paths) {
-  const raw = paths.find(Boolean);
-  if (!raw) {
-    modeHelp.textContent = '无法读取拖入文件的路径。';
-    return;
-  }
-  const resolved = await window.lemon.resolvePath(raw);
-  if (!resolved?.ok) {
-    modeHelp.textContent = `无法打开文件：${resolved?.error || '未知错误'}`;
-    return;
-  }
-  if (resolved.kind === 'session') await loadSession(resolved.filePath);
-  else await openHtmlProject(resolved.project);
-}
-
 async function refreshPrototype() {
   if (!(await settled())) return;
   if (!state.project || state.busy || state.preview) return tell('请先完成当前操作');
   try {
-    const source = await window.lemon.activate(state.project.filePath, state.source.token);
+    const source = await window.lemon.activate(id,state.project.filePath, state.source.token);
     if (source.rev !== state.source.rev) {
       for (const c of state.changes) c.stale = true;
       state.textEdits = [];
@@ -425,6 +404,7 @@ function navigated(url) {
 view.addEventListener('dom-ready', () => {
   if (!state.project || view.getURL() === 'about:blank') return;
   state.webviewReady = true;
+  hub.ready(id,view.getWebContentsId());
   resizePreview();
   navigated(view.getURL());
 });
@@ -441,14 +421,15 @@ view.addEventListener('did-start-navigation', (e) => {
 view.addEventListener('did-fail-load', (e) => {
   if (e.isMainFrame && e.errorCode !== -3) tell('加载失败，请重新打开原型。');
 });
-new ResizeObserver(schedulePreviewResize).observe(stage);
+const resizeObserver = new ResizeObserver(schedulePreviewResize);
+resizeObserver.observe(stage);
 
 async function write(data) {
   if (state.busy || !state.webviewReady || !currentFile()) throw Error('页面正在切换或写入，请稍后重试');
   state.busy = true;
   try {
     const result = await window.lemon.write({
-      ...state.source,
+      ...state.source, tabId:id,
       url: state.page,
       guestId: view.getWebContentsId(),
       ...data,
@@ -981,7 +962,7 @@ view.addEventListener('ipc-message', (e) => {
       break;
     case 'external-drop':
       showDropOverlay(false);
-      openFromPaths(p.paths);
+      hub.openFromPaths(p.paths);
       break;
     case 'hover':
       $('hover').hidden = !p || state.mode !== 'select';
@@ -1039,11 +1020,12 @@ function shortcut(action) {
     render();
   } else historyStep(action === 'undo');
 }
-document.addEventListener('keydown', (e) => {
-  if (e.isComposing || document.querySelector('dialog[open]')) return;
+function keydown(e) {
+  if (e.isComposing || root.querySelector('dialog[open]')) return;
+  const target=e.composedPath()[0];
   if (e.key === 'Escape') shortcut('escape');
   if (!(e.metaKey || e.ctrlKey)) return;
-  if (e.key === 'Enter' && e.target === intent) {
+  if (e.key === 'Enter' && target === intent) {
     e.preventDefault();
     addChange();
   }
@@ -1051,35 +1033,35 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     saveSession();
   }
-  if (e.key.toLowerCase() === 'z' && !e.target.matches('input,textarea')) {
+  if (e.key.toLowerCase() === 'z' && !target.matches('input,textarea')) {
     e.preventDefault();
     shortcut(e.shiftKey ? 'redo' : 'undo');
   }
-});
+}
 $('undo').onclick = () => historyStep(true);
 $('redo').onclick = () => historyStep(false);
-document.querySelectorAll('.tool[data-tool]').forEach((button) =>
+root.querySelectorAll('.tool[data-tool]').forEach((button) =>
   button.addEventListener('click', () => {
     if (button.dataset.tool !== 'idle' && button.dataset.tool !== 'text') tab('requests');
     setMode(button.dataset.tool);
   })
 );
-document.querySelectorAll('.viewport').forEach((button) =>
+root.querySelectorAll('.viewport').forEach((button) =>
   button.addEventListener('click', () => {
-    document
+    root
       .querySelectorAll('.viewport')
       .forEach((item) => item.classList.toggle('active', item === button));
     stage.classList.toggle('mobile', button.dataset.viewport === 'mobile');
   })
 );
-$('openProject').addEventListener('click', openProject);
-$('openProjectEmpty').addEventListener('click', openProject);
+$('openProject').addEventListener('click', hub.openProject);
+$('openProjectEmpty').addEventListener('click', hub.openProject);
 // 不要直接把 event 传给 refreshPrototype：它的首个参数现在是提示文案。
 $('refreshPrototype').addEventListener('click', () => refreshPrototype());
 $('addChange').addEventListener('click', addChange);
 $('generatePrompt').addEventListener('click', showPrompt);
 $('saveSession').addEventListener('click', saveSession);
-$('loadSession').addEventListener('click', () => loadSession());
+$('loadSession').addEventListener('click', () => hub.loadSession());
 $('closeDialog').addEventListener('click', () => $('promptDialog').close());
 $('showDiagnostics').addEventListener('click', showDiagnostics);
 $('closeDiagnostic').addEventListener('click', () => $('diagnosticDialog').close());
@@ -1094,63 +1076,30 @@ function showDropOverlay(show) {
   overlay.classList.toggle('hidden', !show);
   overlay.setAttribute('aria-hidden', show ? 'false' : 'true');
 }
-function isFileDrag(event) {
-  return Array.from(event.dataTransfer?.types || []).includes('Files');
-}
-document.addEventListener(
-  'dragenter',
-  (event) => {
-    if (!isFileDrag(event)) return;
-    event.preventDefault();
-    showDropOverlay(true);
-  },
-  true
-);
-document.addEventListener(
-  'dragover',
-  (event) => {
-    if (!isFileDrag(event)) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-  },
-  true
-);
-document.addEventListener(
-  'dragleave',
-  (event) => {
-    if (event.relatedTarget) return;
-    showDropOverlay(false);
-  },
-  true
-);
-document.addEventListener(
-  'drop',
-  async (event) => {
-    const files = Array.from(event.dataTransfer?.files || []);
-    if (!files.length) return;
-    event.preventDefault();
-    showDropOverlay(false);
-    const paths = files
-      .map((file) => {
-        try {
-          return window.lemon.pathForFile(file);
-        } catch {
-          return '';
-        }
-      })
-      .filter(Boolean);
-    if (!paths.length) {
-      modeHelp.textContent = '无法读取拖入文件的路径，请改用「打开 HTML 原型」。';
-      return;
-    }
-    await openFromPaths(paths);
-  },
-  true
-);
-document.addEventListener('dragend', () => showDropOverlay(false), true);
 $('fileInfo').addEventListener('click', async () => {
   if (!state.project?.filePath) return;
   const ok = await window.lemon.showInFolder(state.project.filePath);
   if (!ok) modeHelp.textContent = '无法在 Finder 中定位该文件。';
 });
 renderFileInfo();
+
+const {owner, renderMarks, boundsOf, finishMark, retarget, drawInput} = createMarks({
+  state, $, layer, send, setMode, tell, uuid, intent, operation, targetsOf, choose, change, snapshot, checkpoint, removeRows
+});
+const {controls, tab, updateInspector, renderGroups, discardPreview, schedulePreview, review, disposeInspector} = createInspector({
+  root, state, $, tell, setMode, currentFile, choose, send, change, snapshot, write, syncEdits, checkpoint, errorText, dirty
+});
+state.saved = fingerprint();
+render();
+function dispose(){
+  disposeInspector();
+  resizeObserver.disconnect();
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
+  clearTimeout(diagnosticTimer);
+  root.host.remove();
+}
+return {id,root, state, view, $, layer, intent, modeHelp, tell, showDropOverlay,
+  openHtmlProject, canLeave, settled, dirty, keydown, resizePreview, dispose,
+  setMode, addChange, promptFor, showPrompt, refreshPrototype, historyStep, tab, controls,
+  schedulePreview, discardPreview, drawInput, rowAction, saveSession, currentFile};
+}

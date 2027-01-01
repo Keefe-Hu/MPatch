@@ -1,3 +1,4 @@
+function createMarks({state, $, layer, send, setMode, tell, uuid, intent, operation, targetsOf, choose, change, snapshot, checkpoint, removeRows}) {
 const owner = (id) => state.changes.find((c) => c.markIds.includes(id));
 const markColors = { modify: '#648517', insert: '#2869df', delete: '#df495a', optimize: '#9958cd' };
 function svg(tag, attrs, parent = layer) {
@@ -282,3 +283,6 @@ $('redraw').onclick = () => {
     setMode(a.type);
   }
 };
+
+return {owner, renderMarks, boundsOf, finishMark, retarget, drawInput};
+}

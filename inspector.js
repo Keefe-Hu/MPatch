@@ -1,3 +1,4 @@
+function createInspector({root, state, $, tell, setMode, currentFile, choose, send, change, snapshot, write, syncEdits, checkpoint, errorText, dirty}) {
 const categories = [
   [
     '文字',
@@ -70,13 +71,13 @@ let serial = 0,
   previewTimer;
 function tab(id) {
   if (state.busy) return;
-  if (state.preview && id !== document.querySelector('.pane:not([hidden])').id) discardPreview();
-  document.querySelectorAll('.pane').forEach((p) => (p.hidden = p.id !== id));
-  document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === id));
+  if (state.preview && id !== root.querySelector('.pane:not([hidden])').id) discardPreview();
+  root.querySelectorAll('.pane').forEach((p) => (p.hidden = p.id !== id));
+  root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === id));
   $('paint').classList.toggle('active', id === 'appearance');
   if (id !== 'requests' && state.mode !== 'select') setMode('idle');
 }
-document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
+root.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
 $('paint').onclick = () => {
   tab('appearance');
   setMode('select');
@@ -119,7 +120,7 @@ function updateInspector() {
 }
 $('peers').onclick = () => choose([], null, false, state.targets[0].group);
 $('image').onclick = async () => {
-  const value = await window.lemon.chooseImage();
+  const value = await window.lemon.chooseImage(state.source.token);
   if (value) {
     imagePath = value;
     $('imagePath').textContent = decodeURI(value);
@@ -131,6 +132,7 @@ function discardPreview() {
   serial++;
   send('discard');
   state.preview = null;
+  dirty();
   $('review').hidden = true;
   $('apply').disabled = true;
   updateInspector();
@@ -163,6 +165,7 @@ function schedulePreview(replace = false) {
   if (!global && !state.targets.length) return tell('请先选择目标');
   setMode('idle');
   state.preview = { serial: ++serial };
+  dirty();
   $('review').hidden = false;
   $('apply').disabled = true;
   $('reviewCount').textContent = '准备预览…';
@@ -268,5 +271,6 @@ function renderGroups() {
     root.append(row);
   }
 }
-state.saved = fingerprint();
-render();
+
+return {controls, tab, updateInspector, renderGroups, discardPreview, schedulePreview, review, disposeInspector:()=>clearTimeout(previewTimer)};
+}

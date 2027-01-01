@@ -33,11 +33,15 @@ app.on('web-contents-created', (_, wc) =>
 dialog.showSaveDialog = async () => ({ filePath: file('session.mpatch.json') });
 dialog.showOpenDialog = async () => ({ filePaths: [file('new image.svg')] });
 require('../main');
-const timer = setTimeout(() => app.exit(1), 35000);
+const timer = setTimeout(() => app.exit(1), 55000);
 app.whenReady().then(async () => {
   const win = BrowserWindow.getAllWindows()[0];
   win.webContents.setBackgroundThrottling(false);
-  const host = (expr) => win.webContents.executeJavaScript(expr);
+  const host = (expr) => win.webContents.executeJavaScript(`{
+    const {state,view,$,layer,intent,modeHelp,setMode,addChange,promptFor,showPrompt,refreshPrototype,historyStep,tab,controls,schedulePreview,discardPreview,drawInput,rowAction,saveSession,currentFile,dirty,root}=prototypeTabs.active;
+    const {openFromPaths,loadSession}=prototypeTabs;
+    ${expr}
+  }`);
   const guest = (expr) => host('view.executeJavaScript(' + JSON.stringify(expr) + ')');
   async function wait(expr) {
     for (let i = 0; i < 65; i++) {
@@ -79,6 +83,70 @@ app.whenReady().then(async () => {
         '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="18" fill="lime"/></svg>'
       );
     await wait('typeof state!=="undefined" && state.saved');
+    const paths=['main/demo6/index.html','feature/demo6/index.html'];
+    for(const name of paths){
+      fs.mkdirSync(path.dirname(file(name)), {recursive:true});
+      write(name,src.replace('<img id="photo" src="old.svg">','<div style="height:4000px"></div>'));
+    }
+    const original=read(paths[0]);
+    const multi=paths.map(file);
+    const chooseTab=i=>host(`prototypeTabs.select(prototypeTabs.items[${i}].id)`);
+    const closeActive=async (response)=>{
+      await host('void prototypeTabs.close(prototypeTabs.active.id)');
+      await wait('$("confirmDialog").open');
+      await host(`$("confirmDialog").close("${response}")`);
+      await delay(80);
+    };
+    dialog.showOpenDialog=async()=>({filePaths:multi});
+    await host('document.getElementById("newTab").click()');
+    await wait('prototypeTabs.items.length===2 && state.webviewReady');
+    await ready();
+    dialog.showOpenDialog=async()=>({filePaths:[file('new image.svg')]});
+    assert.deepEqual(await host('prototypeTabs.items.map(t=>t.button.firstChild.textContent)'),paths);
+    await guest('localStorage.setItem("branch","feature");scrollTo(0,700);window.running=document.body.animate([{opacity:1},{opacity:.95}],{duration:500,iterations:Infinity});true');
+    await host('intent.value="独立草稿";dirty()');
+    const second=require('electron').webContents.fromId(await host('view.getWebContentsId()'));
+    await chooseTab(0);
+    await ready();
+    assert.equal(await second.executeJavaScript('running.playState'),'paused');
+    assert.equal(await guest('localStorage.getItem("branch")'),null);
+    assert.equal(await host('intent.value'),'');
+    await guest('localStorage.setItem("branch","main")');
+    await select('#first');
+    await host('tab("appearance");controls.get("color").value="red";schedulePreview()');
+    await wait('state.preview?.edits?.length===1');
+    await host(`openFromPaths([${JSON.stringify(multi[1])}])`);
+    await ready();
+    assert.equal(await host('prototypeTabs.items.length'),2);
+    assert.equal(await host('intent.value'),'独立草稿');
+    assert.deepEqual(await guest('[localStorage.branch,scrollY,running.playState]'),['feature',700,'running']);
+    assert.equal(await host('!!state.preview'),false);
+    if(process.env.MPATCH_CAPTURE){
+      win.showInactive();
+      await delay(300);
+      fs.writeFileSync(process.env.MPATCH_CAPTURE+'.tabs.png',(await win.webContents.capturePage()).resize({width:1100}).toPNG());
+    }
+    await closeActive('cancel');
+    assert.equal(await host('prototypeTabs.items.length'),2);
+    await chooseTab(0);
+    await apply();
+    assert.match(read(paths[0]),/color:.*red/);
+    assert.equal(read(paths[1]),original);
+    await chooseTab(1);
+    assert.equal(await host('state.undo.length'),0);
+    await closeActive('discard');
+    await wait('prototypeTabs.items.length===1');
+    await host('historyStep(true)');
+    await ready();
+    assert.equal(read(paths[0]),original);
+    await host(`openFromPaths([${JSON.stringify(multi[1])}])`);
+    await ready();
+    assert.equal(await guest('localStorage.branch'),'feature');
+    await host('prototypeTabs.close(prototypeTabs.active.id)');
+    assert.equal(await guest('localStorage.branch'),'main');
+    await host('prototypeTabs.close(prototypeTabs.active.id)');
+    await wait('!state.project && prototypeTabs.items.length===1');
+    console.log('✓ same-name files / partitions / resume / draft / preview / independent writes and undo');
     await host(`openFromPaths([${JSON.stringify(file(A))}])`);
     await ready();
     await select('#first');
@@ -161,9 +229,9 @@ app.whenReady().then(async () => {
     await wait('state.annotations[0].x>10');
     await host('historyStep(true)');
     assert.equal(await host('state.annotations[0].x'), 4);
-    await host('document.querySelector("[data-viewport=mobile]").click()');
+    await host('root.querySelector("[data-viewport=mobile]").click()');
     await wait('view.clientWidth<=390');
-    await host('document.querySelector("[data-viewport=desktop]").click()');
+    await host('root.querySelector("[data-viewport=desktop]").click()');
     await wait('view.clientWidth>390');
     await host('historyStep(true)');
     assert.equal(await host('state.annotations.length'), 0);
@@ -278,21 +346,33 @@ app.whenReady().then(async () => {
     assert.equal(await guest('movie.paused'), true);
     console.log('✓ background media and animation pause / resume / preserve manual pause');
     await host('intent.value="草稿";dirty()');
+    await host(`openFromPaths([${JSON.stringify(multi[0])}])`);
+    await ready();
+    await host('intent.value="另一个标签的草稿";dirty()');
+    assert.equal(await host('prototypeTabs.items.length'), 2);
     dispatchWindowEvent('minimize');
     await delay(600);
     win.close();
     await wait('$("confirmDialog").open');
+    assert.match(await host('$("confirmText").textContent'), /main\/demo6\/index.html/);
+    await host('$("confirmDialog").close("discard")');
+    await wait('$("confirmDialog").open');
+    assert.match(await host('$("confirmText").textContent'), /A.html/);
     await host('$("confirmDialog").close("cancel")');
     await delay(120);
     assert.equal(win.isDestroyed(), false);
+    assert.equal(await host('prototypeTabs.items.length'), 2);
+    assert.equal(await host('prototypeTabs.items[1].intent.value'), '另一个标签的草稿');
     const closed = new Promise((resolve) => win.once('closed', resolve));
     win.close();
     await wait('$("confirmDialog").open');
     await host('$("confirmDialog").close("discard")');
+    await wait('$("confirmDialog").open');
+    await host('$("confirmDialog").close("discard")');
     await closed;
-    console.log('✓ cross-page guard / close protection');
+    console.log('✓ cross-page guard / multi-tab window-close protection');
   } catch (e) {
-    console.error(e, await host('document.getElementById("modeHelp")?.textContent').catch(() => ''));
+    console.error(e, await host('modeHelp.textContent').catch(() => ''));
     failure = true;
   } finally {
     clearTimeout(timer);

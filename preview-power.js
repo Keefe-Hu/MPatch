@@ -1,45 +1,39 @@
-// Chromium handles background throttling of timers. Pause media and animations
-// separately: freezing a visible guest on macOS can leave its video decoder suspended.
+// Chromium throttles background timers. Pause media and animations separately:
+// freezing a guest on macOS can leave its video decoder suspended.
 function managePreview(win) {
-  let preview = null;
+  const guests = new Map();
+  let selected = null;
   let background = false;
   let timer;
   function update() {
-    clearTimeout(timer);
-    if (!preview || preview.isDestroyed()) return;
-    if (!background) {
-      preview.send('mpatch:background', false);
-      return;
+    for (const [guest,last] of guests) {
+      const paused = background || guest.id !== selected;
+      if (last === paused || guest.isDestroyed()) continue;
+      guest.send('mpatch:background', paused);
+      guests.set(guest,paused);
     }
-    // Ignore brief focus transfers such as opening a menu.
-    timer = setTimeout(() => {
-      if (preview && !preview.isDestroyed()) preview.send('mpatch:background', true);
-    }, 400);
   }
-  for (const name of ['blur', 'minimize', 'hide']) {
-    win.on(name, () => {
-      background = true;
-      update();
-    });
-  }
-  for (const name of ['focus', 'restore', 'show']) {
-    win.on(name, () => {
-      background = false;
-      update();
-    });
-  }
-  win.once('closed', () => clearTimeout(timer));
-  win.webContents.on('did-attach-webview', (_, guest) => {
-    preview = guest;
-    guest.on('dom-ready', () => {
-      if (preview === guest) update();
-    });
-    guest.once('destroyed', () => {
-      if (preview !== guest) return;
-      preview = null;
+  for (const name of ['blur','minimize','hide']) {
+    win.on(name,()=>{
       clearTimeout(timer);
+      timer=setTimeout(()=>{background=true; update()},400);
     });
+  }
+  for (const name of ['focus','restore','show']) {
+    win.on(name,()=>{
+      clearTimeout(timer);
+      background=false;
+      update();
+    });
+  }
+  win.once('closed',()=>clearTimeout(timer));
+  win.webContents.on('did-attach-webview',(_,guest)=>{
+    guest.on('dom-ready',()=>{
+      guests.set(guest,null);
+      update();
+    });
+    guest.once('destroyed',()=>guests.delete(guest));
   });
+  return {select(guestId){selected=guestId; update()}};
 }
-
 module.exports = { managePreview };

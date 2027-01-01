@@ -4,7 +4,9 @@ const fs = require('fs/promises');
 const { SourceStore } = require('./source');
 const { validate } = require('./session');
 const { managePreview } = require('./preview-power');
-const store = new SourceStore();
+const stores = new Map();
+let currentTab = null;
+const hasPendingWrite = () => [...stores.values()].some(store => store.busy);
 const fsSync = require('fs');
 const { pathToFileURL, fileURLToPath } = require('url');
 
@@ -67,7 +69,39 @@ function createWindow() {
     },
   });
   const win = mainWindow;
-  managePreview(win);
+  const power = managePreview(win);
+  function bindShortcuts(contents){
+    contents.on('before-input-event',(event,input)=>{
+      if(input.type!=='keyDown'||input.isComposing||input.alt)return;
+      const key=input.key.toLowerCase();
+      const command=process.platform==='darwin'?input.meta:input.control;
+      let action;
+      if(input.control && key==='tab')action=input.shift?'previous':'next';
+      else if(command && !input.shift && ['o','w'].includes(key))action=key==='o'?'open':'close';
+      if(!action)return;
+      event.preventDefault();
+      if(!input.isAutoRepeat)win.webContents.send('project:shortcut',action);
+    });
+  }
+  bindShortcuts(win.webContents);
+  win.webContents.on('did-attach-webview',(_,guest)=>bindShortcuts(guest));
+  const selectTab = (event,id,guestId) => {
+    if(event.sender!==win.webContents) return;
+    const store=stores.get(id);
+    if(guestId){
+      const guest=require('electron').webContents.fromId(guestId);
+      if(!store || guest?.hostWebContents!==event.sender || (store.guestId && store.guestId!==guestId))return;
+      store.guestId=guestId;
+    }
+    currentTab=id;
+    power.select(guestId);
+  };
+  ipcMain.on('project:select',selectTab);
+  win.once('closed',()=>{
+    ipcMain.removeListener('project:select',selectTab);
+    stores.clear();
+    currentTab=null;
+  });
   let approved = false;
   win.on('close', (event) => {
     if (approved || win.webContents.isDestroyed() || win.webContents.isCrashed()) return;
@@ -79,7 +113,7 @@ function createWindow() {
       quitting = false;
       return;
     }
-    if (store.busy || event.sender !== win.webContents) return;
+    if (hasPendingWrite() || event.sender !== win.webContents) return;
     approved = true;
     if (quitting) app.quit();
     else win.close();
@@ -100,12 +134,10 @@ app.whenReady().then(() => {
   ipcMain.handle('project:open-html', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择要标注的 HTML 原型',
-      properties: ['openFile'],
+      properties: ['openFile','multiSelections'],
       filters: [{ name: 'HTML', extensions: ['html', 'htm'] }],
     });
-    if (result.canceled || !result.filePaths[0]) return null;
-    const filePath = result.filePaths[0];
-    return { filePath, fileName: path.basename(filePath), fileUrl: pathToFileURL(filePath).href };
+    return result.canceled ? [] : result.filePaths;
   });
 
   ipcMain.handle('project:save-session', async (_event, payload) => {
@@ -187,29 +219,47 @@ app.whenReady().then(() => {
     return { ok: false, error: '仅支持 .html / .htm / .json 文件' };
   });
 
-  ipcMain.handle('project:activate', async (_, file, token) => store.open(file, token));
+  ipcMain.handle('project:activate', async (_, id, file, token) => {
+    const key=await fs.realpath(file);
+    const existing=stores.get(id);
+    if (existing && existing.key!==key) throw Error('请在新标签页打开另一个原型');
+    const store=existing || new SourceStore();
+    const source=await store.open(file,token);
+    store.key=key;
+    stores.set(id,store);
+    return {...source, partition:'persist:mpatch-'+require('node:crypto').createHash('sha256').update(key).digest('hex')};
+  });
+  ipcMain.handle('project:key',(_,file)=>fs.realpath(file));
+  ipcMain.handle('project:release',(_,id)=>{
+    if(stores.get(id)?.busy)throw Error('标签页仍在写入');
+    stores.delete(id);
+  });
   ipcMain.handle('project:write', async (event, payload) => {
+    const store=stores.get(payload.tabId);
+    if(!store || currentTab!==payload.tabId || store.guestId!==payload.guestId)
+      return {error:'标签已切换，本次修改未写入'};
     const guest = require('electron').webContents.fromId(payload.guestId);
     return store
       .write(
         payload,
         () =>
-          guest &&
+          currentTab===payload.tabId && stores.get(payload.tabId)===store && guest &&
           !guest.isDestroyed() &&
           guest.hostWebContents === event.sender &&
           guest.getURL() === payload.url
       )
       .catch((error) => ({ error: error.message }));
   });
-  ipcMain.handle('project:image', async () => {
-    const active = store.active;
-    if (!active) return null;
+  ipcMain.handle('project:image', async (_,token) => {
+    const store=stores.get(currentTab);
+    const active = store?.active;
+    if (!active || active.token!==token) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择替换图片',
       properties: ['openFile'],
       filters: [{ name: '图片', extensions: ['png', 'jpeg', 'jpg', 'webp', 'gif', 'svg', 'avif'] }],
     });
-    if (result.canceled || active !== store.active) return null;
+    if (result.canceled || stores.get(currentTab)!==store || active !== store.active) return null;
     return path
       .relative(path.dirname(active.file), result.filePaths[0])
       .split(path.sep)

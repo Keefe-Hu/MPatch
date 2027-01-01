@@ -7,6 +7,13 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <nav class="prototype-bar" aria-label="原型标签">
+      <div id="fileTabs" role="tablist" aria-label="已打开的原型"></div>
+      <button id="newTab" title="打开更多 HTML 原型 ⌘O" aria-label="打开更多原型">+</button>
+    </nav>
+    <div id="editors"></div>
+    <template id="editorTemplate">
+    <link rel="stylesheet" href="styles.css">
     <main class="app-shell">
       <header class="topbar">
         <div class="brand"><span class="brand-dot"></span><span>MPatch</span><small>0.5</small></div>
@@ -59,7 +66,7 @@
               <div class="empty-logo">M</div>
               <h1>打开本地 HTML 原型</h1>
               <p>
-                拖入 HTML 原型或 .mpatch.json 会话，开始圈改。<br />改字与确认应用的外观调整会写回源文件。
+                可一次拖入多个 HTML 原型或 .mpatch.json 会话，开始圈改。<br />改字与确认应用的外观调整会写回源文件。
               </p>
               <button class="primary" id="openProjectEmpty">选择 HTML 文件</button>
             </div>
@@ -174,7 +181,7 @@
     </main>
 
     <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
-      <div class="drop-card">把 <b>HTML 原型</b> 或 <b>.mpatch.json 会话</b> 拖到这里打开</div>
+      <div class="drop-card">把一个或多个 <b>HTML 原型</b> 或 <b>.mpatch.json 会话</b> 拖到这里打开</div>
     </div>
 
     <dialog id="promptDialog">
@@ -216,8 +223,10 @@
         ><button class="primary" value="save">保存会话</button>
       </form>
     </dialog>
+    </template>
     <script src="renderer.js"></script>
     <script src="marks.js"></script>
     <script src="inspector.js"></script>
+    <script src="tabs.js"></script>
   </body>
 </html>
