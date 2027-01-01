@@ -83,3 +83,7 @@ npm run dist:mac:x64   # Intel
 ```
 
 安装包在 `dist/` 目录，打包仅包含应用源码、图标、运行时和生产依赖，不含本地原型、开发记录或工作簿。推送与 `package.json` 版本一致的 `vX.Y.Z` Git 标签会自动在 GitHub Actions 构建两种架构、核验后发布 DMG 与 SHA256 校验文件。正式免提示分发需要 Apple Developer ID 签名与公证；当前构建使用 ad-hoc 签名，不包含 Apple 证书。
+
+## 许可证
+
+MPatch 自有源代码与文档采用 [MIT + No Claude License（MITNC-1.0）](LICENSE)，基于 [原版条款](https://github.com/the-shop/mitnc/blob/8dea197056e82416279401cd7223d6ff8ad0f198/versions/MITNC-1.0/LICENSE)，仅替换版权声明。该协议为限制 Anthropic 及相关主体的源码公开（source-available）授权，而非 OSI 认可的开源许可证；普通开发者可按原条款自由使用、修改、分发与商业使用，并保留第 2(c) 条对独立用户的例外。Electron、parse5 等第三方组件继续遵循各自许可证。

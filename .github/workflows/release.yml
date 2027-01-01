@@ -45,9 +45,14 @@ jobs:
           bundle=$(find dist -type d -name 'MPatch.app' -print -quit)
           test -n "$bundle"
           codesign --verify --deep --strict "$bundle"
-          test "$(lipo -archs "$bundle/Contents/MacOS/MPatch")" = "$ARCH"
+          expected_arch="$ARCH"
+          if [ "$ARCH" = x64 ]; then expected_arch=x86_64; fi
+          actual_arch=$(lipo -archs "$bundle/Contents/MacOS/MPatch")
+          echo "Architecture: $actual_arch (expected $expected_arch)"
+          test "$actual_arch" = "$expected_arch"
           test -f "$bundle/Contents/Resources/app/webview-preload.js"
           test -d "$bundle/Contents/Resources/app/node_modules/parse5"
+          cmp LICENSE "$bundle/Contents/Resources/app/LICENSE"
           node scripts/smoke-packaged.cjs "$bundle"
       - uses: actions/upload-artifact@v4
         with:
@@ -83,6 +88,8 @@ jobs:
           - Intel 芯片：下载 `mac-x64.dmg`。
           - 打开 DMG，将 MPatch 拖入 Applications。无需安装 Node.js 或 Electron。
           - 当前为未经过 Apple Developer ID 签名及 Apple 公证的构建，macOS 可能拦截首次启动。请仅从本项目官方 Releases 下载并校验 SHA256；如不信任来源，请勿运行。参考 [Apple 官方安全说明](https://support.apple.com/102445)。
+
+          MPatch 自有代码采用 [MITNC-1.0](https://github.com/Keefe-Hu/MPatch/blob/main/LICENSE)。第三方组件仍按其原许可证分发。
 
           包含多标签原型工作区、独立数据与撤销记录、后台节能，以及本地 HTML 圈改能力。
           NOTES

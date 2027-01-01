@@ -5,6 +5,7 @@ directories:
   output: dist
 files:
   - package.json
+  - LICENSE
   - index.html
   - styles.css
   - main.js

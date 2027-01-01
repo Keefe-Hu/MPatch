@@ -1,6 +1,6 @@
 {
   "name": "mpatch",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "原型圈改与 AI 修改指令工具",
   "main": "main.js",
   "scripts": {
@@ -18,5 +18,6 @@
   },
   "dependencies": {
     "parse5": "^7.3.0"
-  }
+  },
+  "license": "SEE LICENSE IN LICENSE"
 }
