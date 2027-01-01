@@ -1,10 +1,15 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
+const { SourceStore } = require('./source');
+const { validate } = require('./session');
+const { managePreview } = require('./preview-power');
+const store = new SourceStore();
 const fsSync = require('fs');
 const { pathToFileURL, fileURLToPath } = require('url');
 
 let mainWindow;
+let quitting = false;
 const diagnosticLogPath = path.join(app.getPath('temp'), 'mpatch-debug.log');
 const LOG_BYTE_LIMIT = 512 * 1024;
 
@@ -58,13 +63,33 @@ function createWindow() {
       webviewTag: true,
       sandbox: false,
       spellcheck: false,
-      backgroundThrottling: true
-    }
+      backgroundThrottling: true,
+    },
   });
-  mainWindow.loadFile('index.html');
+  const win = mainWindow;
+  managePreview(win);
+  let approved = false;
+  win.on('close', (event) => {
+    if (approved || win.webContents.isDestroyed() || win.webContents.isCrashed()) return;
+    event.preventDefault();
+    win.webContents.send('project:closing');
+  });
+  const finishClose = (event, allowed) => {
+    if (!allowed) {
+      quitting = false;
+      return;
+    }
+    if (store.busy || event.sender !== win.webContents) return;
+    approved = true;
+    if (quitting) app.quit();
+    else win.close();
+  };
+  ipcMain.on('project:close', finishClose);
+  win.once('closed', () => ipcMain.removeListener('project:close', finishClose));
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
   // 只记录 warning / error；debug 级 console 输出在预览页里可能每秒数百条。
-  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
-    if (level < 2) return;
+  mainWindow.webContents.on('console-message', ({ level, message, lineNumber: line, sourceId }) => {
+    if (!['warning', 'error'].includes(level)) return;
     queueDiagnostic(`[renderer:${level}] ${sourceId}:${line} ${message}`);
   });
 }
@@ -76,7 +101,7 @@ app.whenReady().then(() => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择要标注的 HTML 原型',
       properties: ['openFile'],
-      filters: [{ name: 'HTML', extensions: ['html', 'htm'] }]
+      filters: [{ name: 'HTML', extensions: ['html', 'htm'] }],
     });
     if (result.canceled || !result.filePaths[0]) return null;
     const filePath = result.filePaths[0];
@@ -87,10 +112,17 @@ app.whenReady().then(() => {
     const result = await dialog.showSaveDialog(mainWindow, {
       title: '保存 MPatch 会话',
       defaultPath: 'untitled.mpatch.json',
-      filters: [{ name: 'MPatch 会话', extensions: ['json'] }]
+      filters: [{ name: 'MPatch 会话', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return null;
-    await fs.writeFile(result.filePath, JSON.stringify(payload, null, 2), 'utf8');
+    if (!/\.json$/i.test(result.filePath)) throw Error('请选择 JSON 文件');
+    const temp = result.filePath + '.' + require('node:crypto').randomUUID() + '.tmp';
+    try {
+      await fs.writeFile(temp, JSON.stringify(validate(payload), null, 2), { flag: 'wx' });
+      await fs.rename(temp, result.filePath);
+    } finally {
+      await fs.unlink(temp).catch(() => {});
+    }
     return result.filePath;
   });
 
@@ -101,25 +133,21 @@ app.whenReady().then(() => {
       const result = await dialog.showOpenDialog(mainWindow, {
         title: '打开 MPatch 会话',
         properties: ['openFile'],
-        filters: [{ name: 'JSON', extensions: ['json'] }]
+        filters: [{ name: 'JSON', extensions: ['json'] }],
       });
       if (result.canceled || !result.filePaths[0]) return null;
       target = result.filePaths[0];
     }
     try {
-      const session = JSON.parse(await fs.readFile(target, 'utf8'));
-      if (!session || typeof session !== 'object' || Array.isArray(session)) {
-        return { error: '不是有效的 MPatch 会话文件' };
-      }
-      // 挡住 package.json 之类结构合法但并非会话的 JSON（它们也可能自带 version）。
-      if (!Array.isArray(session.changes) && !Array.isArray(session.annotations)) {
-        return { error: '不是有效的 MPatch 会话文件（缺少修改清单）' };
-      }
+      const session = validate(JSON.parse(await fs.readFile(target, 'utf8')));
       session.filePath = target;
       // 会话内嵌的是绝对路径；文件被移动/改名时提前告知，避免 webview 静默加载失败。
       if (session.project?.fileUrl) {
-        try { await fs.access(fileURLToPath(session.project.fileUrl)); }
-        catch { session.projectMissing = true; }
+        try {
+          await fs.access(fileURLToPath(session.project.fileUrl));
+        } catch {
+          session.projectMissing = true;
+        }
       }
       return session;
     } catch (error) {
@@ -134,43 +162,97 @@ app.whenReady().then(() => {
     if (typeof rawPath !== 'string' || !rawPath.trim()) return { ok: false, error: '路径为空' };
     let filePath = rawPath.trim();
     if (filePath.startsWith('file://')) {
-      try { filePath = fileURLToPath(filePath); }
-      catch { return { ok: false, error: 'file:// 链接格式无效' }; }
+      try {
+        filePath = fileURLToPath(filePath);
+      } catch {
+        return { ok: false, error: 'file:// 链接格式无效' };
+      }
     }
     if (!path.isAbsolute(filePath)) return { ok: false, error: '请使用绝对路径或 file:// 链接' };
     try {
       const stat = await fs.stat(filePath);
       if (!stat.isFile()) return { ok: false, error: '这不是一个文件' };
-    } catch { return { ok: false, error: `文件不存在或无法访问：${filePath}` }; }
+    } catch {
+      return { ok: false, error: `文件不存在或无法访问：${filePath}` };
+    }
     const ext = path.extname(filePath).toLowerCase();
     if (['.html', '.htm'].includes(ext)) {
-      return { ok: true, kind: 'html', project: { filePath, fileName: path.basename(filePath), fileUrl: pathToFileURL(filePath).href } };
+      return {
+        ok: true,
+        kind: 'html',
+        project: { filePath, fileName: path.basename(filePath), fileUrl: pathToFileURL(filePath).href },
+      };
     }
     if (ext === '.json') return { ok: true, kind: 'session', filePath, fileName: path.basename(filePath) };
     return { ok: false, error: '仅支持 .html / .htm / .json 文件' };
   });
 
+  ipcMain.handle('project:activate', async (_, file, token) => store.open(file, token));
+  ipcMain.handle('project:write', async (event, payload) => {
+    const guest = require('electron').webContents.fromId(payload.guestId);
+    return store
+      .write(
+        payload,
+        () =>
+          guest &&
+          !guest.isDestroyed() &&
+          guest.hostWebContents === event.sender &&
+          guest.getURL() === payload.url
+      )
+      .catch((error) => ({ error: error.message }));
+  });
+  ipcMain.handle('project:image', async () => {
+    const active = store.active;
+    if (!active) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择替换图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpeg', 'jpg', 'webp', 'gif', 'svg', 'avif'] }],
+    });
+    if (result.canceled || active !== store.active) return null;
+    return path
+      .relative(path.dirname(active.file), result.filePaths[0])
+      .split(path.sep)
+      .map(encodeURIComponent)
+      .join('/');
+  });
+
   ipcMain.handle('shell:show-in-folder', (_event, filePath) => {
     if (typeof filePath !== 'string' || !filePath) return false;
-    try { shell.showItemInFolder(filePath); return true; }
-    catch { return false; }
+    try {
+      shell.showItemInFolder(filePath);
+      return true;
+    } catch {
+      return false;
+    }
   });
   ipcMain.handle('diagnostic:log-batch', (_event, messages) => {
     if (!Array.isArray(messages)) return;
     const stamp = new Date().toISOString();
-    messages.slice(0, 500).forEach(message => queueDiagnostic(`[${stamp}] ${String(message)}`));
+    messages.slice(0, 500).forEach((message) => queueDiagnostic(`[${stamp}] ${String(message)}`));
   });
   ipcMain.handle('diagnostic:read', async () => {
     await flushDiagnostics();
-    try { return await fs.readFile(diagnosticLogPath, 'utf8'); } catch { return ''; }
+    try {
+      return await fs.readFile(diagnosticLogPath, 'utf8');
+    } catch {
+      return '';
+    }
   });
   createWindow();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
 });
 
 app.on('before-quit', () => {
+  quitting = true;
   if (!logQueue.length) return;
-  try { fsSync.appendFileSync(diagnosticLogPath, `${logQueue.join('\n')}\n`); } catch {}
+  try {
+    fsSync.appendFileSync(diagnosticLogPath, `${logQueue.join('\n')}\n`);
+  } catch {}
   logQueue = [];
 });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

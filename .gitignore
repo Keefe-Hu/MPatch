@@ -10,3 +10,8 @@ assets/MPatch.iconset/
 
 # Local workspace notes (machine-specific paths, diagnostics); not part of the app.
 .workbuddy/
+
+# Auto backup created before MPatch writes text edits back to a prototype.
+*.mpatch.bak
+
+*.mpatch-backups/

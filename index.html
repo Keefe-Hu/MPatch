@@ -9,69 +9,166 @@
   <body>
     <main class="app-shell">
       <header class="topbar">
-        <div class="brand"><span class="brand-dot"></span><span>MPatch</span><small>原型圈改工具</small></div>
-        <button class="file-info" id="fileInfo" type="button" disabled title="打开 HTML 原型后可在此定位文件">尚未打开原型</button>
+        <div class="brand"><span class="brand-dot"></span><span>MPatch</span><small>0.5</small></div>
+        <button class="file-info" id="fileInfo" type="button" disabled title="打开 HTML 原型后可在此定位文件">
+          尚未打开原型
+        </button>
         <div class="top-actions">
+          <button id="undo" class="ghost" title="撤销 ⌘Z" disabled>↶ 撤销</button>
+          <button id="redo" class="ghost" title="重做 ⇧⌘Z" disabled>↷ 重做</button>
           <button class="ghost" id="loadSession">打开会话</button>
           <button class="ghost" id="saveSession">保存会话</button>
-          <button class="ghost" id="refreshPrototype" disabled title="重新加载当前本地 HTML、CSS 和 JS">刷新原型</button>
+          <button class="ghost" id="refreshPrototype" disabled title="重新加载当前本地 HTML、CSS 和 JS">
+            刷新原型
+          </button>
           <button class="primary" id="openProject">打开 HTML 原型</button>
         </div>
       </header>
 
       <section class="workspace">
         <aside class="toolbar" aria-label="标注工具">
+          <button class="tool active" data-tool="idle"><span>☝︎</span>交互</button>
           <button class="tool" data-tool="select" title="选择一个页面组件"><span>⌖</span>选择</button>
           <button class="tool" data-tool="circle" title="圈选页面区域"><span>◯</span>圈选</button>
           <button class="tool" data-tool="brush" title="涂抹页面区域"><span>〰</span>涂抹</button>
           <button class="tool" data-tool="insert" title="指定插入位置"><span>＋</span>插入</button>
+          <button class="tool" data-tool="text" title="直接修改画布上的文字，改完立即写回原 HTML 文件">
+            <span>T</span>改字
+          </button>
+          <button class="tool" id="paint"><span>◒</span>外观</button>
+          <button class="tool" id="showDiagnostics"><span>⋯</span>诊断</button>
         </aside>
 
         <section class="canvas-panel">
           <div class="canvas-header">
-            <div class="viewport-tabs"><button class="viewport active" data-viewport="desktop">桌面</button><button class="viewport" data-viewport="mobile">手机</button></div>
-            <span id="modeHelp">点击页面元素，描述你希望如何修改。</span>
+            <div class="viewport-tabs">
+              <button class="viewport active" data-viewport="desktop">桌面</button
+              ><button class="viewport" data-viewport="mobile">手机</button>
+            </div>
+            <span class="spacer"></span>
             <div class="annotation-actions">
-              <button class="ghost small" id="showDiagnostics">查看诊断</button>
-              <button class="ghost small" id="deleteSelectedAnnotation" disabled>删除所选笔迹</button>
-              <button class="ghost small" id="clearAnnotations">清除全部笔迹</button>
+              <button class="ghost small" id="toggleMarks">隐藏标注</button>
+              <button class="ghost small" id="redraw" disabled>重绘</button>
+              <button class="ghost small" id="deleteSelectedAnnotation" disabled>删除所选</button>
+              <button class="ghost small" id="clearAnnotations">清空标注</button>
             </div>
           </div>
+          <div id="modeHelp" role="status">打开 HTML 后，选择元素或圈出需要调整的区域。</div>
           <div class="preview-outer" id="previewOuter">
             <div class="empty-state" id="emptyState">
-              <div class="empty-logo">L</div>
+              <div class="empty-logo">M</div>
               <h1>打开本地 HTML 原型</h1>
-              <p>保留原有 HTML、CSS、图片和脚本，仅在上方记录你的修改意图。</p>
+              <p>
+                拖入 HTML 原型或 .mpatch.json 会话，开始圈改。<br />改字与确认应用的外观调整会写回源文件。
+              </p>
               <button class="primary" id="openProjectEmpty">选择 HTML 文件</button>
             </div>
             <div class="preview-stage hidden" id="previewStage">
-              <webview id="prototypeView" class="prototype-view" allowpopups></webview>
+              <webview id="prototypeView" class="prototype-view"></webview>
+              <div id="hover" hidden></div>
               <svg id="annotationLayer" class="annotation-layer" aria-label="标注画布"></svg>
             </div>
           </div>
         </section>
 
         <aside class="requirement-panel">
-          <div class="panel-heading"><div><span class="eyebrow">当前目标</span><h2 id="targetName">尚未选择元素</h2></div><span class="status-dot" id="targetStatus"></span></div>
+          <div class="panel-heading">
+            <div>
+              <span class="eyebrow">当前目标</span>
+              <h2 id="targetName">尚未选择元素</h2>
+            </div>
+            <span class="status-dot" id="targetStatus"></span>
+          </div>
           <div class="target-card" id="targetCard">
             <p>在左侧选择工具后，在原型上点选或圈选位置。</p>
           </div>
-          <label for="operation">你想做什么</label>
-          <select id="operation">
-            <option value="modify">修改 / 调整</option>
-            <option value="insert">在此插入内容</option>
-            <option value="delete">删除 / 隐藏</option>
-            <option value="optimize">整体优化此区域</option>
-          </select>
-          <label for="intent">用自然语言描述需求</label>
-          <textarea id="intent" placeholder="例如：这里层级不清晰，重新整理，让价格和购买按钮更突出；保持整体高级、克制的感觉。"></textarea>
-          <div class="hint">不用选择颜色、字号或间距；系统会保留页面上下文，由大模型决定具体实现。</div>
-          <button id="addChange" class="primary wide">加入修改清单 <span>↵</span></button>
-          <section class="change-list-section">
-            <div class="list-title"><div class="list-title-main"><span>修改清单</span><span id="changeCount">0</span></div><button class="list-clear" id="clearChanges" type="button" title="清空修改清单" aria-label="清空修改清单">🗑</button></div>
-            <div class="change-list" id="changeList"><p class="list-empty">还没有修改需求。</p></div>
+          <div class="tabs">
+            <button data-tab="requests" class="active">圈改需求</button
+            ><button data-tab="appearance">外观</button><button data-tab="components">组件与批量</button>
+          </div>
+          <section id="requests" class="pane">
+            <div class="line">
+              <label for="operation">操作</label>
+              <select id="operation">
+                <option value="modify">修改 / 调整</option>
+                <option value="insert">在此插入内容</option>
+                <option value="delete">删除 / 隐藏</option>
+                <option value="optimize">整体优化此区域</option></select
+              ><button id="cancelEdit" class="ghost small" hidden>取消编辑</button>
+            </div>
+
+            <textarea
+              aria-label="需求描述"
+              id="intent"
+              placeholder="例如：这里层级不清晰，重新整理，让价格和购买按钮更突出；保持整体高级、克制的感觉。"
+            ></textarea>
+
+            <button id="addChange" class="primary wide">加入修改清单 <span>⌘ ↵</span></button>
+            <section class="change-list-section">
+              <div class="list-title">
+                <div class="list-title-main"><span>修改清单</span><span id="changeCount">0</span></div>
+                <button id="checkAll">全选</button><button id="merge">合并</button
+                ><button id="deleteChecked">删除选中</button
+                ><button
+                  class="list-clear"
+                  id="clearChanges"
+                  type="button"
+                  title="清空修改清单"
+                  aria-label="清空修改清单"
+                >
+                  🗑
+                </button>
+              </div>
+              <div class="text-edit-head hidden" id="textEditHead">
+                <span>已写入 HTML · 可撤销</span><span id="textEditCount">0</span>
+              </div>
+              <div class="text-edit-list hidden" id="textEditList"></div>
+              <div class="change-list" id="changeList"><p class="list-empty">还没有修改需求。</p></div>
+            </section>
+            <button id="generatePrompt" class="generate">生成选中需求 Prompt <span>→</span></button>
           </section>
-          <button id="generatePrompt" class="generate">生成Prompt <span>→</span></button>
+          <section id="appearance" class="pane" hidden>
+            <div class="scroll">
+              <p class="hint" id="scopeNote">选择原型中的元素，在此调整样式。空白项保留原值。</p>
+              <button class="ghost wide" id="peers" disabled>选择同类组件</button>
+              <div id="properties"></div>
+              <div class="line">
+                <strong>图片</strong><button id="image" class="ghost small" disabled>替换图片…</button>
+              </div>
+              <p id="imagePath" class="hint"></p>
+            </div>
+          </section>
+          <section id="components" class="pane" hidden>
+            <div class="scroll">
+              <h3>组件组</h3>
+              <p class="hint">按住 Shift 多选，保存为一组。选择组件组后可统一设置外观。</p>
+              <div class="line">
+                <input id="groupName" placeholder="组件组名称" maxlength="40" /><button
+                  id="saveGroup"
+                  class="ghost small"
+                >
+                  保存选中
+                </button>
+              </div>
+              <div id="groups"></div>
+              <h3>批量替换文案</h3>
+              <select id="findScope">
+                <option value="all">当前文档的纯文本元素</option>
+                <option value="selected">仅选中的纯文本元素</option>
+              </select>
+              <label>查找<input id="find" placeholder="原文" /></label>
+              <label>替换为<input id="replacement" placeholder="新文案" /></label>
+              <button id="replace" class="ghost wide">预览替换</button>
+            </div>
+          </section>
+          <section id="review" hidden>
+            <b id="reviewCount"></b>
+            <div id="diff"></div>
+            <div class="line">
+              <button id="discard" class="ghost">取消预览</button
+              ><button id="apply" class="primary">确认写入 HTML</button>
+            </div>
+          </section>
         </aside>
       </section>
     </main>
@@ -81,17 +178,46 @@
     </div>
 
     <dialog id="promptDialog">
-      <div class="dialog-top"><div><span class="eyebrow">可复制的任务指令</span><h2>精简 Prompt</h2></div><button class="close-dialog" id="closeDialog">×</button></div>
+      <div class="dialog-top">
+        <div>
+          <span class="eyebrow">可复制的任务指令</span>
+          <h2>精简 Prompt</h2>
+        </div>
+        <button class="close-dialog" id="closeDialog">×</button>
+      </div>
       <p class="dialog-intro">已自动去除非必要 CSS 和重复上下文。若模型无法定位元素，再使用“增强上下文”。</p>
       <textarea id="promptOutput" readonly></textarea>
-      <div class="dialog-actions"><span id="tokenEstimate"></span><button class="ghost" id="copyPrompt">复制 Prompt</button><button class="primary" id="copyEnhanced">复制增强上下文版</button></div>
+      <div class="dialog-actions">
+        <span id="tokenEstimate"></span><button class="ghost" id="copyPrompt">复制 Prompt</button
+        ><button class="primary" id="copyEnhanced">复制增强上下文版</button>
+      </div>
     </dialog>
     <dialog id="diagnosticDialog">
-      <div class="dialog-top"><div><span class="eyebrow">运行状态</span><h2>预览区诊断</h2></div><button class="close-dialog" id="closeDiagnostic">×</button></div>
+      <div class="dialog-top">
+        <div>
+          <span class="eyebrow">运行状态</span>
+          <h2>预览区诊断</h2>
+        </div>
+        <button class="close-dialog" id="closeDiagnostic">×</button>
+      </div>
       <p class="dialog-intro">此信息用于确认 MPatch 画布、原生 webview 与原型页面的实际尺寸。</p>
       <pre id="diagnosticOutput" class="diagnostic-output"></pre>
-      <div class="dialog-actions"><span>日志文件位于系统临时目录：mpatch-debug.log</span><button class="ghost" id="copyDiagnostic">复制诊断信息</button></div>
+      <div class="dialog-actions">
+        <span>日志文件位于系统临时目录：mpatch-debug.log</span
+        ><button class="ghost" id="copyDiagnostic">复制诊断信息</button>
+      </div>
+    </dialog>
+    <dialog id="confirmDialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <form method="dialog" class="dialog-actions">
+        <span></span><button class="ghost" value="cancel">取消</button
+        ><button class="ghost" value="discard">放弃更改</button
+        ><button class="primary" value="save">保存会话</button>
+      </form>
     </dialog>
     <script src="renderer.js"></script>
+    <script src="marks.js"></script>
+    <script src="inspector.js"></script>
   </body>
 </html>

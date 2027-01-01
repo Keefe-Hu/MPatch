@@ -1,13 +1,18 @@
 {
   "name": "mpatch",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "原型圈改与 AI 修改指令工具",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dev": "electron ."
+    "dev": "electron .",
+    "test": "node --test test/*.test.js",
+    "test:ui": "electron test/ui.js"
   },
   "devDependencies": {
     "electron": "^39.2.7"
+  },
+  "dependencies": {
+    "parse5": "^7.3.0"
   }
 }
